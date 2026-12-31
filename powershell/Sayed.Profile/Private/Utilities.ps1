@@ -32,13 +32,13 @@ function glog {
     & git log --graph --pretty=format:'%Cred%h%Creset %an: %s - %Creset %C(yellow)%d%Creset %Cgreen(%cr)%Creset' --abbrev-commit --date=relative
   }
 
-# python.exe must be on the path for this to work.
+# python (python3 on Linux and macOS) must be on the path for this to work.
 function Start-WebServer{
     [cmdletbinding()]
     param(
         [string] $runFolder = $pwd,
         [int] $port = 8000,
-        [string] $pythonCommand = "python"
+        [string] $pythonCommand = $(if($isLinuxOrMac){ "python3" } else { "python" })
     )
     process{
         # python -m http.server 8000
@@ -304,6 +304,8 @@ if($isLinuxOrMac){
 
 }
 
+# Copies from the BitLocker settings drive, so Windows only.
+if(-not $isLinuxOrMac){
 function ConfigureGit{
     [cmdletbinding()]
     param()
@@ -332,6 +334,7 @@ function ConfigureGit{
         Unmount-SettingsVirtualHardDrive
     }
 }
+}
 
 ##############################
 # functions below based on https://github.com/ChrisTitusTech/powershell-profile/blob/main/Microsoft.PowerShell_profile.ps1
@@ -350,7 +353,8 @@ function Update-PowerShell {
 
         if ($updateNeeded) {
             Write-Host "Updating PowerShell..." -ForegroundColor Yellow
-            Start-Process powershell.exe -ArgumentList "-NoProfile -Command winget upgrade Microsoft.PowerShell --accept-source-agreements --accept-package-agreements" -Wait -NoNewWindow
+            if ($IsMacOS) { brew upgrade powershell }
+            else { Start-Process powershell.exe -ArgumentList "-NoProfile -Command winget upgrade Microsoft.PowerShell --accept-source-agreements --accept-package-agreements" -Wait -NoNewWindow }
             Write-Host "PowerShell has been updated. Please restart your shell to reflect changes" -ForegroundColor Magenta
         } else {
             Write-Host "Your PowerShell is up to date." -ForegroundColor Green
@@ -367,11 +371,16 @@ function Test-CommandExists {
 # Network Utilities
 function Get-PubIP { (Invoke-WebRequest http://ifconfig.me/ip).Content }
 
+# Windows only.
+if(-not $isLinuxOrMac){
 # Open WinUtil full-release
 function winutil {
     irm https://christitus.com/win | iex
 }
+}
 
+# Linux and macOS have their own head, tail and touch, which these would hide.
+if(-not $isLinuxOrMac){
 function head {
   param($Path, $n = 10)
   Get-Content $Path -Head $n
@@ -383,11 +392,15 @@ function tail {
 }
 
 function touch($file) { "" | Out-File $file -Encoding ASCII }
+}
+
 function ff($name) {
     Get-ChildItem -recurse -filter "*${name}*" -ErrorAction SilentlyContinue | ForEach-Object {
         Write-Output "$($_.FullName)"
     }
 }
+# Linux and macOS have their own uptime command.
+if(-not $isLinuxOrMac){
 function uptime {
     try {
         # find date/time format
@@ -427,17 +440,26 @@ function uptime {
         Write-Error "An error occurred while retrieving system uptime."
     }
 }
+}
 
 function IsAdmin{
+    if($isLinuxOrMac){ return ((& id -u) -eq '0') }
     ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 }
 
 # Quick Access to System Information
-function sysinfo { Get-ComputerInfo }
+function sysinfo {
+    if($IsMacOS){ system_profiler SPSoftwareDataType SPHardwareDataType }
+    else { Get-ComputerInfo }
+}
 
 # Networking Utilities
 function flushdns {
-	Clear-DnsClientCache
+	if($IsMacOS){
+		sudo dscacheutil -flushcache
+		sudo killall -HUP mDNSResponder
+	}
+	else { Clear-DnsClientCache }
 	Write-Host "DNS has been flushed"
 }
 

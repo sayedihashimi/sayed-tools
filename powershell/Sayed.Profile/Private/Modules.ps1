@@ -79,6 +79,13 @@ function Initialize-SayedToolAliases {
     Set-Alias -Name imc -Value Init-MyClaudeProject -Scope Global
     Set-Alias -Name nmf -Value New-MyClaudeFeature -Scope Global
     Set-Alias -Name cdcp -Value Enter-MyClaudeProjects -Scope Global
+    if ($IsMacOS) {
+        # Installed apps only, so a missing one doesn't print a message at startup.
+        # Homebrew already puts p4merge on the PATH.
+        $kdiff = '/Applications/kdiff3.app/Contents/MacOS/kdiff3'
+        if (Test-Path -LiteralPath $kdiff) { Set-Alias -Name kdiff -Value $kdiff -Scope Global }
+        return
+    }
     Set-Alias -Name wezkeys -Value Get-SayedWezTermKeys -Scope Global
     if (-not $IsWindows) { return }
     $code = $script:Settings.CodeHome

@@ -9,6 +9,36 @@ Importing `Sayed.Profile.psd1` defines commands without initializing the shell.
 `Initialize-SayedProfile` runs startup once. Use `-Force` to apply changed
 configuration; modules are not forcibly unloaded or reimported.
 
+## Windows and macOS
+
+The profile and `../../machine-setup-new.ps1` support both. On a new Mac, run:
+
+```bash
+/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/sayedihashimi/sayed-tools/master/machine-setup-macos.sh)"
+```
+
+It installs Homebrew and PowerShell, clones this repo to `~/data/mycode`, and
+runs the setup script. Don't use `sudo`. Setup installs the apps with Homebrew
+and skips the settings VHDX, so copy or create SSH keys yourself. Homebrew
+has no ready-made PowerShell build for Intel Macs, so it's compiled there.
+
+What differs on macOS:
+
+- The terminal is iTerm2. Setup installs `../../dotfiles/iterm2-profile.json` as
+  a dynamic profile named `sayed-tools`; select it in Settings > Profiles and
+  choose Other Actions > Set as Default. Edit the repo file and rerun setup to
+  change it.
+- `Set-TabColor` and `Split-Terminal` (Right or Bottom) work in iTerm2. The other
+  WezTerm commands, `wezkeys` and the `WezTermConfig` step are left out. To name
+  a tab, use iTerm2's Edit Tab Title: the prompt theme resets titles set by a command.
+- Homebrew, `~/.local/bin` and `~/.dotnet/tools` are added to the front of PATH
+  when missing.
+- `head`, `tail`, `touch` and `uptime` are the native commands (also on Linux).
+- `winutil`, `ConfigureGit` and other Windows-only commands aren't defined.
+- Option+Left/Right move by word, and Ctrl+A/E go to the start and end of the line.
+- Dropbox is looked for in `~/data/Dropbox`, `~/Dropbox`, then
+  `~/Library/CloudStorage/Dropbox`. `C:\` paths in a machine `sayed-env.ps1` are ignored.
+
 ## Configuration and order
 
 The entry point loads the existing Dropbox machine `sayed-env.ps1`, imports
@@ -54,6 +84,7 @@ It also ensures `.claude/settings.local.json` lists
 `C:\data\Dropbox\sayedha-notes\jetbrains\JetBrains` in
 `permissions.additionalDirectories`. The file is created if missing; otherwise
 the directory is appended only when absent, and other settings are kept.
+(The path starts with the machine's Dropbox folder.)
 
 Run `New-MyClaudeFeature <name>` (alias `nmf`) to create `features/<name>` in
 the Claude project root, the nearest folder at or above the current directory

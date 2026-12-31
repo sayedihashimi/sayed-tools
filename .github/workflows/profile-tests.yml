@@ -1,0 +1,25 @@
+name: Profile tests
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run Test-Profile.ps1
+        shell: pwsh
+        run: pwsh -NoProfile -File ./powershell/Sayed.Profile/Tests/Test-Profile.ps1
+      - name: Check the macOS bootstrap script
+        if: runner.os == 'macOS'
+        run: bash -n machine-setup-macos.sh

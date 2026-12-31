@@ -25,6 +25,7 @@ function Find-SayedTheme {
     $paths = @()
     if ($env:POSH_THEMES_PATH) { $paths += Join-Path $env:POSH_THEMES_PATH $name }
     if ($env:LOCALAPPDATA) { $paths += Join-Path $env:LOCALAPPDATA "Programs/oh-my-posh/themes/$name" }
+    if ($IsMacOS) { $paths += '/opt/homebrew', '/usr/local' | ForEach-Object { "$_/opt/oh-my-posh/themes/$name" } }
     $theme = $paths | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
     if ($theme) { return $theme }
     if (Get-Command Get-AppxPackage -ErrorAction SilentlyContinue) {
@@ -54,4 +55,13 @@ function Initialize-SayedZoxide {
 function Initialize-SayedDotnetCompletions {
     $initScript = Get-SayedNativeScript dotnet @('completions', 'script', 'pwsh')
     Invoke-Expression -Command $initScript -ErrorAction Stop
+}
+
+function Add-SayedMacPaths {
+    # iTerm2 can start pwsh without the zsh files that put these on the PATH.
+    # Missing folders go first, in this order, so Homebrew's tools win.
+    param([string[]]$Directories = @('/opt/homebrew/bin', '/opt/homebrew/sbin', '/usr/local/bin', "$HOME/.local/bin", "$HOME/.dotnet/tools"))
+    $entries = @($env:PATH -split [IO.Path]::PathSeparator | Where-Object { $_ })
+    $missing = @($Directories | Where-Object { $_ -notin $entries -and (Test-Path -LiteralPath $_ -PathType Container) })
+    if ($missing) { $env:PATH = ($missing + $entries) -join [IO.Path]::PathSeparator }
 }

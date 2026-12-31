@@ -17,17 +17,30 @@ param(
 )
 
 #region Global Variables
+# Windows PowerShell 5.1 doesn't define $IsMacOS, so it's $false there.
+$global:setupOnMac = [bool]$IsMacOS
+if (-not $global:setupOnMac -and $env:OS -ne 'Windows_NT') {
+    throw 'This script supports Windows and macOS only.'
+}
 $global:pcSettingsDirPath = $pcSettingsDirPath
 $global:pathToSettingsVhdxFile = $pathToSettingsVhdxFile
 [securestring]$global:settingsVhdxFilePassword = $settingsVhdxFilePassword
 $global:settingsVhdxDriveLetter = $settingsVhdxDriveLetter
-$global:tempdir = "C:\temp\machine-setup"
+$global:tempdir = if ($global:setupOnMac) { Join-Path ([System.IO.Path]::GetTempPath()) 'machine-setup' } else { "C:\temp\machine-setup" }
 $global:tempSettingsVhdxFile = (Join-Path $global:tempdir 'settings.vhdx')
 $global:gitexepath = "C:\Program Files\Git\bin\git.exe"
 $global:p4mergepath = "C:\Program Files\Perforce\p4merge.exe"
 $global:ps7Exepath = "C:\Program Files\PowerShell\7\pwsh.exe"
 $global:mountedVhdx = $false
 $global:codehome = 'c:\data\mycode'
+$global:setupTempRoot = $env:temp
+
+if ($global:setupOnMac) {
+    $global:setupTempRoot = [System.IO.Path]::GetTempPath()
+    $global:gitexepath = 'git'
+    $global:p4mergepath = '/Applications/p4merge.app/Contents/Resources/launchp4merge'
+    $global:codehome = Join-Path $HOME 'data/mycode'
+}
 
 if ([string]::IsNullOrWhiteSpace($global:codehome)) {
     '$global:codehome is empty, it is required' | Write-Error
@@ -42,7 +55,7 @@ function InternalGet-ScriptDirectory {
     Split-Path (((Get-Variable MyInvocation -Scope 1).Value).MyCommand.Path)
 }
 
-$scriptDir = ((InternalGet-ScriptDirectory) + "\")
+$scriptDir = ((InternalGet-ScriptDirectory) + [System.IO.Path]::DirectorySeparatorChar)
 #endregion
 
 #region Utility Functions
@@ -156,6 +169,7 @@ function IsRunningAsAdmin {
     [cmdletbinding()]
     param()
     process {
+        if ($global:setupOnMac) { return ((& id -u) -eq '0') }
         [bool](([System.Security.Principal.WindowsIdentity]::GetCurrent()).groups -match "S-1-5-32-544")
     }
 }
@@ -163,8 +177,8 @@ function IsRunningAsAdmin {
 
 #region Configuration
 $global:machinesetupconfig = @{
-    MachineSetupConfigFolder = (Join-Path $env:temp 'SayedHaMachineSetup')
-    MachineSetupAppsFolder   = (Join-Path $env:temp 'SayedHaMachineSetup\apps')
+    MachineSetupConfigFolder = (Join-Path $global:setupTempRoot 'SayedHaMachineSetup')
+    MachineSetupAppsFolder   = (Join-Path $global:setupTempRoot 'SayedHaMachineSetup/apps')
     BaseRepos                = @(
         @{ SSH = 'git@github.com:sayedihashimi/sayed-tools.git';       HTTPS = 'https://github.com/sayedihashimi/sayed-tools.git' }
         @{ SSH = 'git@github.com:sayedihashimi/sayedha.commands.git';  HTTPS = 'https://github.com/sayedihashimi/sayedha.commands.git' }
@@ -199,6 +213,30 @@ $global:wingetApps = [ordered]@{
     'Microsoft.VisualStudioCode.Insiders' = 'VS Code Insiders'
     'TechSmith.Snagit.2023'      = 'Snagit 2023'
     'wez.wezterm'                = 'WezTerm'
+}
+
+# Homebrew apps to install on macOS. Windows-only apps from the list above
+# (Notepad++, ConEmu, 7-Zip, Everything, Paint.NET, AutoHotkey, PowerToys and
+# Winamp) are left out, and iTerm2 is used instead of WezTerm.
+$global:brewFormulae = [ordered]@{
+    'git'        = 'Git'
+    'oh-my-posh' = 'Oh My Posh'
+    'zoxide'     = 'zoxide'
+    'node'       = 'Node.js (includes npm)'
+}
+$global:brewCasks = [ordered]@{
+    'google-chrome'               = 'Google Chrome'
+    'firefox'                     = 'Mozilla Firefox'
+    'iterm2'                      = 'iTerm2'
+    'p4v'                         = 'P4V (includes P4Merge)'
+    'kdiff3'                      = 'KDiff3'
+    'balsamiq-wireframes'         = 'Balsamiq Wireframes'
+    'visual-studio-code'          = 'VS Code'
+    'visual-studio-code@insiders' = 'VS Code Insiders'
+    'obs'                         = 'OBS Studio'
+    'sublime-text'                = 'Sublime Text'
+    'snagit'                      = 'Snagit'
+    'font-meslo-lg-nerd-font'     = 'Meslo Nerd Font'
 }
 
 $global:machinesetupuserconfig = @{
@@ -318,6 +356,71 @@ function Install-WingetApps {
 }
 #endregion
 
+#region Homebrew Installation (macOS)
+function Initialize-Homebrew {
+    # Puts Homebrew on this process's PATH. machine-setup-macos.sh installs it.
+    [cmdletbinding()]
+    param(
+        [string[]]$brewDirectories = @('/opt/homebrew/bin', '/usr/local/bin')
+    )
+    process {
+        if (IsCommandAvailable 'brew') { return }
+        foreach ($directory in $brewDirectories) {
+            if (Test-Path -LiteralPath (Join-Path $directory 'brew') -PathType Leaf) {
+                $env:PATH = $directory + [System.IO.Path]::PathSeparator + $env:PATH
+                return
+            }
+        }
+        throw 'Homebrew was not found. Run machine-setup-macos.sh, which installs it and then runs this script.'
+    }
+}
+
+function Install-BrewPackage {
+    [cmdletbinding()]
+    param(
+        [Parameter(Mandatory=$true)]
+        [string]$id,
+
+        [string]$name = $id,
+
+        [switch]$cask
+    )
+    process {
+        $kind = if ($cask) { '--cask' } else { '--formula' }
+        brew list $kind $id 2>&1 | Out-Null
+        if ($LASTEXITCODE -eq 0) {
+            Write-Host "  ✓ $name is already installed" -ForegroundColor DarkGreen
+            return
+        }
+
+        Write-Host "Installing $name..." -ForegroundColor Cyan
+        # Output isn't captured, so a password prompt from an installer is visible.
+        brew install $kind $id | Out-Host
+        if ($LASTEXITCODE -eq 0) {
+            Write-Host "  ✓ $name installed successfully" -ForegroundColor Green
+        }
+        else {
+            Write-Host "  ✗ $name install failed (exit code: $LASTEXITCODE)" -ForegroundColor Yellow
+        }
+    }
+}
+
+function Install-BrewApps {
+    [cmdletbinding()]
+    param()
+    process {
+        Write-Host "`n=== Installing Homebrew Apps ===" -ForegroundColor Magenta
+        foreach ($entry in $global:brewFormulae.GetEnumerator()) {
+            Install-BrewPackage -id $entry.Key -name $entry.Value
+        }
+        foreach ($entry in $global:brewCasks.GetEnumerator()) {
+            Install-BrewPackage -id $entry.Key -name $entry.Value -cask
+        }
+        Write-Host "=== Homebrew Apps Complete ===`n" -ForegroundColor Magenta
+    }
+}
+#endregion
+
 #region npm Global Packages
 function Install-NpmGlobalPackages {
     [cmdletbinding()]
@@ -325,8 +428,9 @@ function Install-NpmGlobalPackages {
     process {
         Write-Host "`n=== Installing npm Global Packages ===" -ForegroundColor Magenta
 
-        # Refresh PATH so npm is available after Node.js install
-        $env:Path = [System.Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [System.Environment]::GetEnvironmentVariable('Path', 'User')
+        # Refresh PATH so npm is available after Node.js install.
+        # On macOS, Homebrew's bin folder is already on the PATH.
+        if (-not $global:setupOnMac) { $env:Path = [System.Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [System.Environment]::GetEnvironmentVariable('Path', 'User') }
 
         if (IsCommandAvailable 'npm') {
             Write-Host "Installing GitHub Copilot CLI..." -ForegroundColor Cyan
@@ -364,7 +468,10 @@ function Install-Prompt {
         }
 
         # Oh My Posh should already be installed via winget, just update
-        if (IsCommandAvailable 'oh-my-posh') {
+        if ($global:setupOnMac) {
+            Write-Host "  ✓ Meslo font is installed with Homebrew" -ForegroundColor DarkGreen
+        }
+        elseif (IsCommandAvailable 'oh-my-posh') {
             Write-Host "Installing Meslo font via Oh My Posh..." -ForegroundColor Cyan
             oh-my-posh font install meslo
         }
@@ -418,12 +525,12 @@ function ExtractLocalZip {
     )
     process {
         $filename = [System.IO.Path]::GetFilename($filepath)
-        $expectedFolderpath = (Join-Path -Path ($global:machinesetupconfig.MachineSetupConfigFolder) ('apps\{0}\' -f $filename))
+        $expectedFolderpath = (Join-Path -Path ($global:machinesetupconfig.MachineSetupConfigFolder) ('apps/{0}/' -f $filename))
 
         if (-not (Test-Path $expectedFolderpath)) {
             EnsureFolderExists -path $expectedFolderpath | Write-Verbose
-            $sevenZip = Get7ZipPath
-            if (Test-Path $sevenZip) {
+            $sevenZip = if (-not $global:setupOnMac) { Get7ZipPath }
+            if ($sevenZip -and (Test-Path $sevenZip)) {
                 & $sevenZip x -y "-o$expectedFolderpath" "$filepath" | Write-Verbose
             }
             else {
@@ -536,6 +643,46 @@ function ConfigureGit {
 }
 #endregion
 
+#region Git Configuration (macOS)
+function ConfigureGitForMac {
+    # The settings VHDX is BitLocker-encrypted, which macOS can't open, so SSH
+    # keys aren't copied. .gitconfig comes from the repo, without the .exe tools.
+    [cmdletbinding()]
+    param(
+        [string]$sourceFile = (Join-Path $global:sayedhaToolsFolderPath 'dotfiles/.gitconfig'),
+        [string]$localPath = (Join-Path $HOME '.gitconfig'),
+        [string]$sshFolder = (Join-Path $HOME '.ssh')
+    )
+    process {
+        Write-Host "`n=== Configuring Git ===" -ForegroundColor Magenta
+
+        if (Test-Path -LiteralPath $localPath) {
+            '.gitconfig exists at "{0}", not copying' -f $localPath | Write-Output
+        }
+        elseif (-not (Test-Path -LiteralPath $sourceFile)) {
+            '.gitconfig source not found at "{0}"' -f $sourceFile | Write-Warning
+        }
+        else {
+            Copy-Item -LiteralPath $sourceFile -Destination $localPath
+            # Git has built-in p4merge support, so only its path is needed.
+            & $global:gitexepath config --file $localPath --unset mergetool.p4merge.cmd
+            & $global:gitexepath config --file $localPath --unset difftool.p4merge.cmd
+            & $global:gitexepath config --file $localPath mergetool.p4merge.path $global:p4mergepath
+            & $global:gitexepath config --file $localPath difftool.p4merge.path $global:p4mergepath
+            & $global:gitexepath config --file $localPath core.autocrlf input
+            Write-Host "  ✓ .gitconfig installed" -ForegroundColor Green
+        }
+
+        if (-not (Test-Path -Path (Join-Path $sshFolder 'id_*'))) {
+            Write-Host "** Manual step needed: no SSH key found in $sshFolder." -ForegroundColor Yellow
+            Write-Host "    Copy your keys there, or create one with: ssh-keygen -t ed25519"
+        }
+
+        Write-Host "=== Git Configuration Complete ===`n" -ForegroundColor Magenta
+    }
+}
+#endregion
+
 #region Repo Cloning
 function EnsureBaseReposCloned {
     [cmdletbinding()]
@@ -561,7 +708,8 @@ function EnsureBaseReposCloned {
                 Push-Location
                 try {
                     Set-Location $global:codehome
-                    $sshfolder = (Join-Path $env:USERPROFILE '.ssh')
+                    # A new Mac can have a .ssh folder without a key, so look for the key there.
+                    $sshfolder = if ($global:setupOnMac) { Join-Path $HOME '.ssh/id_*' } else { Join-Path $env:USERPROFILE '.ssh' }
 
                     if (Test-Path $sshfolder) {
                         'Cloning [{0}] with SSH' -f $reponame | Write-Output
@@ -645,7 +793,16 @@ function ConfigureConsole {
 
         Install-WezTermConfig -sourceFile $weztermSourceFile -localPath $weztermLocalPath
 
-        # Terminal-Icons module
+        Install-TerminalIcons
+
+        Write-Host "=== Console Configuration Complete ===`n" -ForegroundColor Magenta
+    }
+}
+
+function Install-TerminalIcons {
+    [cmdletbinding()]
+    param()
+    process {
         if (-not (Get-Module -ListAvailable -Name Terminal-Icons)) {
             Write-Host "Installing Terminal-Icons module..." -ForegroundColor Cyan
             Install-Module -Name Terminal-Icons -Scope CurrentUser -Force -SkipPublisherCheck
@@ -654,7 +811,56 @@ function ConfigureConsole {
             Write-Host "  ✓ Terminal-Icons already installed" -ForegroundColor DarkGreen
         }
         Import-Module -Name Terminal-Icons
+    }
+}
 
+function Install-ITermProfile {
+    # Installs the repo's iTerm2 profile as a dynamic profile. The repo owns it,
+    # so an outdated copy is replaced. No backup is kept in the folder, because
+    # iTerm2 loads every file in it.
+    [cmdletbinding()]
+    param(
+        [Parameter(Mandatory)][string]$sourceFile,
+        [Parameter(Mandatory)][string]$localPath,
+        [Parameter(Mandatory)][string]$pwshPath
+    )
+    if (-not (Test-Path -LiteralPath $sourceFile)) {
+        'iTerm2 profile not found at "{0}"' -f $sourceFile | Write-Warning
+        return
+    }
+    $settings = Get-Content -LiteralPath $sourceFile -Raw | ConvertFrom-Json
+    # Homebrew's folder depends on the processor, so the command is set here.
+    $settings.Profiles[0].Command = '{0} -Login -NoLogo' -f $pwshPath
+    $json = $settings | ConvertTo-Json -Depth 10
+    if ((Test-Path -LiteralPath $localPath) -and (Get-Content -LiteralPath $localPath -Raw).Trim() -eq $json.Trim()) {
+        Write-Host "  ✓ iTerm2 profile is up to date" -ForegroundColor DarkGreen
+        return
+    }
+    EnsureFolderExists -path (Split-Path -Parent $localPath) | Out-Null
+    Set-Content -LiteralPath $localPath -Value $json -Encoding utf8
+    Write-Host "  ✓ iTerm2 profile installed" -ForegroundColor Green
+    Write-Host "** Manual step needed: in iTerm2, open Settings > Profiles, select 'sayed-tools'," -ForegroundColor Yellow
+    Write-Host "    then choose Other Actions > Set as Default."
+}
+
+function Get-StablePwshPath {
+    # Homebrew's bin link survives upgrades; the running pwsh's own path has a version in it.
+    foreach ($path in @('/opt/homebrew/bin/pwsh', '/usr/local/bin/pwsh')) {
+        if (Test-Path -LiteralPath $path) { return $path }
+    }
+    (Get-Command pwsh -CommandType Application | Select-Object -First 1).Source
+}
+
+function ConfigureMacConsole {
+    [cmdletbinding()]
+    param()
+    process {
+        Write-Host "`n=== Configuring Console ===" -ForegroundColor Magenta
+        Install-ITermProfile `
+            -sourceFile (Join-Path $global:sayedhaToolsFolderPath 'dotfiles/iterm2-profile.json') `
+            -localPath (Join-Path $HOME 'Library/Application Support/iTerm2/DynamicProfiles/sayed-tools.json') `
+            -pwshPath (Get-StablePwshPath)
+        Install-TerminalIcons
         Write-Host "=== Console Configuration Complete ===`n" -ForegroundColor Magenta
     }
 }
@@ -817,6 +1023,93 @@ function ConfigureWindows {
 }
 #endregion
 
+#region Configure macOS (combined)
+function Update-MacSettings {
+    [cmdletbinding()]
+    param()
+    process {
+        Write-Host "`n=== Updating macOS Settings ===" -ForegroundColor Magenta
+
+        Write-Host "  Enabling show hidden files"
+        defaults write com.apple.finder AppleShowAllFiles -bool true
+
+        Write-Host "  Enabling show file extensions"
+        defaults write NSGlobalDomain AppleShowAllExtensions -bool true
+
+        Write-Host "  Turning off user interface sounds"
+        defaults write NSGlobalDomain com.apple.sound.uiaudio.enabled -int 0
+
+        # Finder reads its settings when it starts, and macOS restarts it.
+        killall Finder
+
+        Write-Host ""
+        Write-Host "** Manual steps needed:" -ForegroundColor Yellow
+        Write-Host "    - Mouse and trackpad speed"
+        Write-Host "    - Keep apps in the Dock (Firefox, Chrome, iTerm2, etc.)"
+
+        Write-Host "=== macOS Settings Complete ===`n" -ForegroundColor Magenta
+    }
+}
+
+function AddMacFonts {
+    [cmdletbinding()]
+    param(
+        [string]$fontFolder = (Join-Path $HOME 'Library/Fonts')
+    )
+    process {
+        Write-Host "Installing fonts..." -ForegroundColor Cyan
+        EnsureFolderExists -path $fontFolder | Out-Null
+        foreach ($font in $global:machinesetupuserconfig.Fonts) {
+            $extractfolder = ExtractLocalZip -filepath $font.Filename
+            $pathtofiles = Join-Path $extractfolder $font.RelpathToFontsFolder
+            if (-not (Test-Path -LiteralPath $pathtofiles)) {
+                'Font files folder [{0}] not found in extracted zip [{1}]' -f $pathtofiles, $extractfolder | Write-Warning
+                continue
+            }
+            foreach ($file in (Get-ChildItem -LiteralPath $pathtofiles -Filter '*.ttf' -File)) {
+                $destination = Join-Path $fontFolder $file.Name
+                if (-not (Test-Path -LiteralPath $destination)) {
+                    Copy-Item -LiteralPath $file.FullName -Destination $destination
+                }
+            }
+        }
+    }
+}
+
+function Set-MacWallpaper {
+    [cmdletbinding()]
+    param(
+        [Parameter(Mandatory=$true)]
+        [string]$path
+    )
+    process {
+        # macOS asks once for permission to control System Events.
+        osascript -e 'on run argv' -e 'tell application "System Events" to set picture of every desktop to (item 1 of argv)' -e 'end run' $path
+        if ($LASTEXITCODE -ne 0) { Write-Warning 'The wallpaper was not changed.' }
+    }
+}
+
+function ConfigureMac {
+    [cmdletbinding()]
+    param()
+    process {
+        RunTask @(
+            { Update-MacSettings },
+            { AddMacFonts },
+            {
+                if (Test-Path ($global:machinesetupconfig.WallpaperFilepath)) {
+                    Write-Host "Setting wallpaper..." -ForegroundColor Cyan
+                    Set-MacWallpaper -path ($global:machinesetupconfig.WallpaperFilepath)
+                }
+                else {
+                    'Wallpaper file not found at "{0}"' -f ($global:machinesetupconfig.WallpaperFilepath) | Write-Warning
+                }
+            }
+        )
+    }
+}
+#endregion
+
 #region Module Loading
 function LoadModules {
     [cmdletbinding()]
@@ -928,18 +1221,35 @@ function ConfigureMachine {
         EnsureFolderExists $codehome
         EnsureFolderExists ($global:machinesetupconfig.MachineSetupAppsFolder)
 
-        Install-WingetApps
-        Install-NpmGlobalPackages
-        Install-Prompt
+        if ($global:setupOnMac) {
+            Install-BrewApps
+            Install-NpmGlobalPackages
+            Install-Prompt
 
-        RunTask @(
-            { ConfigureGit },
-            { EnsureBaseReposCloned },
-            { ConfigurePowershell },
-            { ConfigureConsole },
-            { LoadModules },
-            { ConfigureWindows }
-        )
+            # Repos are cloned first because .gitconfig comes from sayed-tools.
+            RunTask @(
+                { EnsureBaseReposCloned },
+                { ConfigureGitForMac },
+                { ConfigurePowershell },
+                { ConfigureMacConsole },
+                { LoadModules },
+                { ConfigureMac }
+            )
+        }
+        else {
+            Install-WingetApps
+            Install-NpmGlobalPackages
+            Install-Prompt
+
+            RunTask @(
+                { ConfigureGit },
+                { EnsureBaseReposCloned },
+                { ConfigurePowershell },
+                { ConfigureConsole },
+                { LoadModules },
+                { ConfigureWindows }
+            )
+        }
 
         Write-Host "`n========================================" -ForegroundColor Green
         Write-Host " Machine setup complete!" -ForegroundColor Green
@@ -951,13 +1261,20 @@ function ConfigureMachine {
 #########################################
 # Begin script
 #########################################
-if (-not (IsRunningAsAdmin)) {
-    Write-Error 'This script needs to be run as an administrator'
-    throw
+if ($global:setupOnMac) {
+    # Homebrew refuses to run as root; installers ask for a password when needed.
+    if (IsRunningAsAdmin) { throw 'Run this script as your own user on macOS, not with sudo.' }
+    Initialize-Homebrew
 }
+else {
+    if (-not (IsRunningAsAdmin)) {
+        Write-Error 'This script needs to be run as an administrator'
+        throw
+    }
 
-Prompt-ForParameters
-Initialize-Script
+    Prompt-ForParameters
+    Initialize-Script
+}
 
 Push-Location
 try {
