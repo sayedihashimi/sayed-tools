@@ -10,7 +10,7 @@ function Init-MyClaudeProject {
         [string]$Path = '.'
     )
 
-    $directory = Get-Item -LiteralPath $Path -ErrorAction Stop
+    $directory = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
     if ($directory.PSProvider.Name -ne 'FileSystem' -or -not $directory.PSIsContainer) {
         throw 'Init-MyClaudeProject requires an existing filesystem directory.'
     }
@@ -30,8 +30,8 @@ function Init-MyClaudeProject {
             $stream.Dispose()
         }
     }
-    Add-MyClaudeAdditionalDirectory -ProjectRoot $directory.FullName -Directory 'C:\data\Dropbox\sayedha-notes\jetbrains\JetBrains'
-    Get-Item -LiteralPath $markerPath -ErrorAction Stop
+    Add-MyClaudeAdditionalDirectory -ProjectRoot $directory.FullName -Directory ([IO.Path]::GetFullPath((Join-Path (Get-SayedDropboxHome) 'sayedha-notes/jetbrains/JetBrains')))
+    Get-Item -LiteralPath $markerPath -Force -ErrorAction Stop
 }
 
 function New-MyClaudeFeature {
@@ -51,7 +51,7 @@ function New-MyClaudeFeature {
     if ($Name -in '.', '..' -or $Name.IndexOfAny([System.IO.Path]::GetInvalidFileNameChars()) -ge 0) {
         throw "Invalid feature name: '$Name'."
     }
-    $directory = Get-Item -LiteralPath $Path -ErrorAction Stop
+    $directory = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
     if ($directory.PSProvider.Name -ne 'FileSystem' -or -not $directory.PSIsContainer) {
         throw 'New-MyClaudeFeature requires an existing filesystem directory.'
     }
@@ -135,7 +135,7 @@ function Start-MyClaude {
         throw 'Start-MyClaude requires a filesystem directory.'
     }
     $currentDir = $currentLocation.ProviderPath
-    $directory = Get-Item -LiteralPath $currentDir -ErrorAction Stop
+    $directory = Get-Item -LiteralPath $currentDir -Force -ErrorAction Stop
 
     # Walk up the directory tree to find the nearest project root.
     while ($null -ne $directory) {

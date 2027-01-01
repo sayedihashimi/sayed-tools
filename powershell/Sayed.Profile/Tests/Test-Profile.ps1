@@ -1,5 +1,6 @@
 # Run in a disposable pwsh -NoProfile process. No provisioning or network access.
 $ErrorActionPreference = 'Stop'
+$pwshExe = (Get-Command pwsh -CommandType Application | Select-Object -First 1).Source
 $repo = Split-Path (Split-Path (Split-Path $PSScriptRoot))
 $modulePath = Join-Path $PSScriptRoot '../Sayed.Profile.psd1'
 $tempRoot = Join-Path ([IO.Path]::GetTempPath()) ('sayed-profile-test-' + [guid]::NewGuid())
@@ -52,6 +53,20 @@ try {
     Assert ($marker.Name -eq '.claude-project') 'Claude initializer returned the wrong marker'
     Assert ((Get-Content -LiteralPath $marker.FullName -Raw).Contains('Do not delete')) 'Claude marker reminder is missing'
     $notesDir = 'C:\data\Dropbox\sayedha-notes\jetbrains\JetBrains'
+    if (-not $IsWindows) {
+        # The first Dropbox folder that exists wins, and the first one listed is the default.
+        $realHome = $HOME
+        $fakeHome = Join-Path $tempRoot 'mac home'
+        New-Item -ItemType Directory -Path $fakeHome | Out-Null
+        try {
+            Set-Variable HOME $fakeHome -Scope Global -Force
+            Assert ((& $module { Get-SayedDropboxHome }) -eq (Join-Path $fakeHome 'data/Dropbox')) 'Default Dropbox folder is incorrect'
+            New-Item -ItemType Directory -Path (Join-Path $fakeHome 'Library/CloudStorage/Dropbox') -Force | Out-Null
+            Assert ((& $module { Get-SayedDropboxHome }) -eq (Join-Path $fakeHome 'Library/CloudStorage/Dropbox')) 'CloudStorage Dropbox folder was not found'
+        }
+        finally { Set-Variable HOME $realHome -Scope Global -Force }
+        $notesDir = Join-Path (& $module { Get-SayedDropboxHome }) 'sayedha-notes/jetbrains/JetBrains'
+    }
     $localSettingsPath = Join-Path $initDir '.claude/settings.local.json'
     $localSettings = Get-Content -LiteralPath $localSettingsPath -Raw | ConvertFrom-Json -AsHashtable
     Assert (@($localSettings.permissions.additionalDirectories) -ceq $notesDir) 'Claude initializer did not create local settings'
@@ -83,10 +98,10 @@ try {
     try {
         $null = Init-MyClaudeProject
         Assert ((Get-Content -LiteralPath $marker.FullName -Raw).Trim() -eq 'preserve existing marker') 'Claude initializer overwrote an existing marker'
-        Remove-Item -LiteralPath $marker.FullName
+        Remove-Item -LiteralPath $marker.FullName -Force
         $null = Init-MyClaudeProject
         Assert (Test-Path -LiteralPath $marker.FullName -PathType Leaf) 'Claude initializer did not use the current directory'
-        Remove-Item -LiteralPath $marker.FullName
+        Remove-Item -LiteralPath $marker.FullName -Force
         New-Item -ItemType Directory -Path $marker.FullName | Out-Null
         $failed = $false
         try { Init-MyClaudeProject } catch { $failed = $true }
@@ -162,6 +177,44 @@ try {
     $aliasTable = Get-SayedProfileAlias | Out-String -Width 300
     Assert ($aliasTable -match '\bsmc\s+Start-MyClaude\s+Sayed\.Profile' -and $aliasTable -notmatch '\bgcb\b') 'Profile alias table is incorrect'
     Assert ((Get-Alias cdcp).Definition -ceq 'Enter-MyClaudeProjects') 'Claude projects alias is incorrect'
+    # Commands for the other platform, or that hide native Unix commands, are left out.
+    # Get-Command isn't used, because it can import another checkout's copy of the module.
+    $leftOut = if ($IsWindows) { 'VSMac-OpenLogFolder' } else { 'head', 'tail', 'touch', 'uptime', 'winutil', 'ConfigureGit', 'VS-OpenLogFolder', 'Fix-VSCodeInstaller', 'Load-AlphaFS' }
+    if ($IsMacOS) { $leftOut = @($leftOut) + 'Set-TabTitle', 'Get-TerminalPanes', 'Get-SayedWezTermKeys', 'wezkeys' }
+    foreach ($name in $leftOut) {
+        Assert (-not (Test-Path "Function:\$name") -and -not (Test-Path "Alias:\$name")) "$name should not be defined on this platform"
+    }
+    $kept = if ($IsWindows) { 'head', 'tail', 'touch', 'uptime', 'winutil', 'ConfigureGit', 'VS-OpenLogFolder', 'Fix-VSCodeInstaller', 'Load-AlphaFS', 'Set-VSGitDiffTool', 'ExtractRemoteZip', 'ExtractLocalZip', 'Reset-WebProvisionTool', 'Check-MinecraftBackups' } else { 'clip', 'IsAdmin' }
+    foreach ($name in @($kept) + 'Set-TabColor', 'Split-Terminal', 'flushdns', 'sysinfo') {
+        Assert (Test-Path "Function:\$name") "$name is missing on this platform"
+    }
+    Assert ((IsAdmin) -is [bool]) 'IsAdmin did not return a Boolean'
+    # The iTerm2 file only defines functions, so its output is checked on every platform.
+    $colors = & { . (Join-Path $PSScriptRoot '../Private/ITerm2.ps1'); Get-SayedITermColorSequence Orange; Get-SayedITermColorSequence Reset }
+    Assert ($colors[0] -ceq "`e]6;1;bg;red;brightness;234`a`e]6;1;bg;green;brightness;88`a`e]6;1;bg;blue;brightness;12`a") 'iTerm2 tab color sequence is incorrect'
+    Assert ($colors[1] -ceq "`e]6;1;bg;*;default`a") 'iTerm2 tab color reset sequence is incorrect'
+    if ($IsMacOS) {
+        $originalTerm = $env:TERM_PROGRAM
+        try {
+            $env:TERM_PROGRAM = 'fixture'
+            foreach ($call in @({ Split-Terminal }, { Set-TabColor Red })) {
+                $output = @(& $call 3>&1)
+                Assert ($output.Count -eq 1 -and $output[0] -is [Management.Automation.WarningRecord]) "iTerm2 helper did not warn outside iTerm2: $call"
+            }
+            function global:osascript { $global:OsaFixtureCall = $args -join ' '; $global:LASTEXITCODE = 0 }
+            $env:TERM_PROGRAM = 'iTerm.app'
+            Split-Terminal -Direction Bottom
+            Assert ($global:OsaFixtureCall -like '*tell application "iTerm2"*split horizontally with same profile') "Split-Terminal ran the wrong script: $global:OsaFixtureCall"
+        }
+        finally {
+            $env:TERM_PROGRAM = $originalTerm
+            Remove-Item Function:\osascript -ErrorAction SilentlyContinue
+            Remove-Variable OsaFixtureCall -Scope Global -ErrorAction SilentlyContinue
+        }
+        Assert (-not (Get-SayedProfileStatus | Where-Object Component -EQ 'WezTermConfig')) 'WezTermConfig step ran on macOS'
+    }
+    # WezTerm isn't used on macOS. (Not indented, because of the here-string below.)
+    if (-not $IsMacOS) {
     Assert ((Get-Alias wezkeys).Definition -ceq 'Get-SayedWezTermKeys') 'WezTerm keys alias is incorrect'
     $wezBindings = @(& $module { param($path) Get-SayedWezTermBinding -Text (Get-Content -LiteralPath $path -Raw) } (Join-Path $repo 'dotfiles/wezterm.lua'))
     $wezKey = $wezBindings | Where-Object Shortcut -EQ 'Alt+S'
@@ -220,7 +273,7 @@ config.mouse_bindings = {
         Assert ($newPane -is [int] -and $newPane -eq 7) 'Split-Terminal did not return the new pane id'
         Assert ($WezFixtureCalls[1] -clike 'cli --no-auto-start split-pane --pane-id 42 --bottom --cwd *') "Split-Terminal passed the wrong arguments: $($WezFixtureCalls[1])"
         $panes = @(Get-TerminalPanes)
-        Assert ($panes.Count -eq 1 -and $panes[0].IsCurrent -and $panes[0].PaneId -eq 42 -and $panes[0].Cwd -eq 'C:\Users\x\' -and $panes[0].Workspace -eq 'rider') 'Get-TerminalPanes parsed the pane list incorrectly'
+        Assert ($panes.Count -eq 1 -and $panes[0].IsCurrent -and $panes[0].PaneId -eq 42 -and $panes[0].Cwd -eq ([uri]'file:///C:/Users/x/').LocalPath -and $panes[0].Workspace -eq 'rider') 'Get-TerminalPanes parsed the pane list incorrectly'
         $global:WezFixtureExit = 1
         $wezError = $null
         Set-TabTitle 'x' -ErrorVariable wezError -ErrorAction SilentlyContinue
@@ -248,6 +301,7 @@ config.mouse_bindings = {
             Assert ($env:WEZTERM_CONFIG_FILE -eq 'custom.lua') 'Existing WEZTERM_CONFIG_FILE was overwritten'
         }
         finally { $env:WEZTERM_CONFIG_FILE = 'profile-test-fixture.lua' }
+    }
     }
     Assert (-not (Get-SayedProfileStatus | Where-Object Status -EQ Failed)) 'Core initialization failed'
     $firstCount = @(Get-SayedProfileStatus).Count
@@ -278,8 +332,8 @@ config.mouse_bindings = {
     Add-Path @($one, $tempRoot)
     Assert (@($env:PATH -split [IO.Path]::PathSeparator).Count -eq 3) 'PATH addition duplicated entries'
     $env:PATH = $originalPath
-    Add-AliasForTool @{ alias = 'sayed-test-alias'; path = @((Join-Path $tempRoot 'missing.exe'), ($PSHOME + '/pwsh.exe')) }
-    Assert ((Get-Alias sayed-test-alias).Definition -eq ($PSHOME + '/pwsh.exe')) 'Alias fallback failed'
+    Add-AliasForTool @{ alias = 'sayed-test-alias'; path = @((Join-Path $tempRoot 'missing.exe'), $pwshExe) }
+    Assert ((Get-Alias sayed-test-alias).Definition -eq $pwshExe) 'Alias fallback failed'
 
     # Both modules in one directory must load, and the first directory must win.
     $rootA = Join-Path $tempRoot 'modules-a'; $rootB = Join-Path $tempRoot 'modules-b'
@@ -322,33 +376,105 @@ config.mouse_bindings = {
     # Native script stdout must exclude diagnostic stderr, with exit codes enforced.
     $ok = Join-Path $tempRoot 'ok.ps1'
     Set-Content $ok '[Console]::Error.WriteLine("diagnostic"); Write-Output "valid script"; exit 0'
-    $native = & $module { param($exe, $file) Get-SayedNativeScript $exe @('-NoProfile', '-File', $file) } (Join-Path $PSHOME 'pwsh.exe') $ok
+    $native = & $module { param($exe, $file) Get-SayedNativeScript $exe @('-NoProfile', '-File', $file) } $pwshExe $ok
     Assert ($native -eq 'valid script') 'Native stderr contaminated executable script'
     foreach ($body in @('exit 0', '[Console]::Error.WriteLine("failed"); exit 2')) {
         Set-Content $ok $body
         $rejected = $false
-        try { & $module { param($exe, $file) Get-SayedNativeScript $exe @('-NoProfile', '-File', $file) } (Join-Path $PSHOME 'pwsh.exe') $ok }
+        try { & $module { param($exe, $file) Get-SayedNativeScript $exe @('-NoProfile', '-File', $file) } $pwshExe $ok }
         catch { $rejected = $true }
         Assert $rejected 'Empty or unsuccessful native script was accepted'
     }
 
+    # The bootstrap ignores Windows paths from a machine file on Linux and macOS.
+    if (-not $IsWindows) {
+        $dropbox = Join-Path $tempRoot 'dropbox'
+        $machineDir = Join-Path $dropbox "Personal/PcSettings/Powershell/$([Environment]::MachineName)"
+        New-Item -ItemType Directory -Path $machineDir -Force | Out-Null
+        $machineFile = Join-Path $machineDir 'sayed-env.ps1'
+        $check = Join-Path $tempRoot 'bootstrap.ps1'
+        Set-Content $check @"
+`$env:COMPUTERNAME = ''
+`$env:SAYED_TOOLS_ROOT = '$repo'
+`$global:DropboxHome = '$dropbox'
+. '$repo/powershell/profile.ps1' 3>`$null 6>`$null
+"RESULT|`$global:DropboxHome|`$global:codehome"
+"@
+        Set-Content $machineFile '$global:dropBoxHome = "C:\Data\Dropbox"; $global:codeHome = "C:\Data\mycode"'
+        $result = & $pwshExe -NoProfile -File $check | Where-Object { $_ -like 'RESULT|*' }
+        Assert ($result -ceq "RESULT|$dropbox|$(Split-Path $repo)") "Bootstrap used Windows paths: $result"
+        Set-Content $machineFile "`$global:codeHome = '$tempRoot'"
+        $result = & $pwshExe -NoProfile -File $check | Where-Object { $_ -like 'RESULT|*' }
+        Assert ($result -ceq "RESULT|$dropbox|$tempRoot") "Bootstrap ignored a valid machine path: $result"
+    }
+
     # Extract setup definitions only: never execute its provisioning entry point.
     $setup = Join-Path $repo 'machine-setup-new.ps1'
-    foreach ($name in @('Get-Fullpath', 'Add-Path', 'ConfigurePowershell', 'LoadModules', 'Install-WezTermConfig')) { . ([scriptblock]::Create((Get-FunctionText $setup $name))) }
+    foreach ($name in @('Get-Fullpath', 'Add-Path', 'ConfigurePowershell', 'LoadModules', 'Install-WezTermConfig', 'EnsureFolderExists', 'Install-ITermProfile', 'ConfigureGitForMac', 'ExtractLocalZip', 'AddMacFonts', 'Install-BrewPackage', 'IsCommandAvailable', 'Initialize-Homebrew')) { . ([scriptblock]::Create((Get-FunctionText $setup $name))) }
     $wezSource = Join-Path $repo 'dotfiles/wezterm.lua'
     $wezLocal = Join-Path $tempRoot 'home/.wezterm.lua'
     New-Item -ItemType Directory (Split-Path $wezLocal) | Out-Null
     Install-WezTermConfig -sourceFile $wezSource -localPath $wezLocal 6>$null
     Assert ((Get-FileHash $wezLocal).Hash -eq (Get-FileHash $wezSource).Hash) 'Setup did not copy the WezTerm config'
     Install-WezTermConfig -sourceFile $wezSource -localPath $wezLocal 6>$null
-    Assert (-not (Get-ChildItem (Split-Path $wezLocal) -Filter '.wezterm.lua.bak-*')) 'Setup backed up an up-to-date WezTerm config'
+    Assert (-not (Get-ChildItem (Split-Path $wezLocal) -Filter '.wezterm.lua.bak-*' -Force)) 'Setup backed up an up-to-date WezTerm config'
     Set-Content $wezLocal '-- old config'
     Install-WezTermConfig -sourceFile $wezSource -localPath $wezLocal 6>$null
-    $wezBackup = @(Get-ChildItem (Split-Path $wezLocal) -Filter '.wezterm.lua.bak-*')
+    $wezBackup = @(Get-ChildItem (Split-Path $wezLocal) -Filter '.wezterm.lua.bak-*' -Force)
     Assert ((Get-FileHash $wezLocal).Hash -eq (Get-FileHash $wezSource).Hash) 'Setup did not update an outdated WezTerm config'
     Assert ($wezBackup.Count -eq 1 -and (Get-Content $wezBackup[0].FullName -Raw).Trim() -eq '-- old config') 'Setup did not back up the outdated WezTerm config'
     $global:sayedhaToolsFolderPath = $repo
     $global:pcSettingsDirPath = $null
+
+    # The macOS setup steps only touch the paths they're given, so they run on every platform.
+    $itermSource = Join-Path $repo 'dotfiles/iterm2-profile.json'
+    $itermLocal = Join-Path $tempRoot 'iterm/DynamicProfiles/sayed-tools.json'
+    Install-ITermProfile -sourceFile $itermSource -localPath $itermLocal -pwshPath '/usr/local/bin/pwsh' 6>$null
+    $itermProfile = (Get-Content $itermLocal -Raw | ConvertFrom-Json).Profiles
+    Assert (@($itermProfile).Count -eq 1 -and $itermProfile[0].Guid -and $itermProfile[0].Name -eq 'sayed-tools') 'iTerm2 profile is missing a required key'
+    Assert ($itermProfile[0].Command -ceq '/usr/local/bin/pwsh -Login -NoLogo') 'iTerm2 profile has the wrong command'
+    $upToDate = Install-ITermProfile -sourceFile $itermSource -localPath $itermLocal -pwshPath '/usr/local/bin/pwsh' 6>&1 | Out-String
+    Assert ($upToDate -like '*up to date*') 'An unchanged iTerm2 profile was installed again'
+    Assert (@(Get-ChildItem (Split-Path $itermLocal)).Count -eq 1) 'iTerm2 would load an extra profile file'
+
+    $gitCommand = (Get-Command git -CommandType Application | Select-Object -First 1).Source
+    $global:gitexepath = $gitCommand
+    $global:p4mergepath = '/fixture/p4merge'
+    $gitLocal = Join-Path $tempRoot 'mac.gitconfig'
+    ConfigureGitForMac -localPath $gitLocal -sshFolder (Join-Path $tempRoot 'no-ssh') 6>$null | Out-Null
+    Assert ((& $gitCommand config --file $gitLocal core.autocrlf) -eq 'input') 'macOS .gitconfig has the wrong autocrlf value'
+    Assert ((& $gitCommand config --file $gitLocal difftool.p4merge.path) -eq '/fixture/p4merge') 'macOS .gitconfig has the wrong P4Merge path'
+    Assert ((& $gitCommand config --file $gitLocal user.name) -and (Get-Content $gitLocal -Raw) -notmatch 'p4merge\.exe') 'macOS .gitconfig lost settings or kept a Windows command'
+    Set-Content $gitLocal 'keep'
+    ConfigureGitForMac -localPath $gitLocal -sshFolder (Join-Path $tempRoot 'no-ssh') 6>$null | Out-Null
+    Assert ((Get-Content $gitLocal -Raw).Trim() -eq 'keep') 'macOS setup overwrote .gitconfig'
+
+    $global:setupOnMac = $true
+    $global:machinesetupconfig = @{ MachineSetupConfigFolder = Join-Path $tempRoot 'setup-files' }
+    $global:machinesetupuserconfig = @{ Fonts = @(@{ Filename = Join-Path $repo 'powershell/fonts/source-code-pro-2.030R-ro-1.050R-it.zip'; RelpathToFontsFolder = 'source-code-pro-2.030R-ro-1.050R-it/TTF' }) }
+    $fontFolder = Join-Path $tempRoot 'Library/Fonts'
+    AddMacFonts -fontFolder $fontFolder 6>$null
+    Assert (Test-Path (Join-Path $fontFolder 'SourceCodePro-Regular.ttf')) 'macOS fonts were not copied'
+
+    # Homebrew is replaced with a function that reports 'git' as installed.
+    $global:BrewFixtureCalls = [Collections.Generic.List[string]]::new()
+    function global:brew { $global:BrewFixtureCalls.Add($args -join ' '); $global:LASTEXITCODE = [int]($args[0] -eq 'list' -and $args[2] -ne 'git') }
+    Install-BrewPackage -id 'git' -name 'Git' 6>$null
+    Install-BrewPackage -id 'iterm2' -name 'iTerm2' -cask 6>$null
+    Assert (($global:BrewFixtureCalls -join '|') -ceq 'list --formula git|list --cask iterm2|install --cask iterm2') "Homebrew calls are incorrect: $($global:BrewFixtureCalls -join '|')"
+    Remove-Item Function:\brew
+    Remove-Variable BrewFixtureCalls -Scope Global
+    if (-not (Get-Command brew -ErrorAction SilentlyContinue)) {
+        $failed = $false
+        try { Initialize-Homebrew -brewDirectories (Join-Path $tempRoot 'no-brew') } catch { $failed = $true }
+        Assert $failed 'Missing Homebrew was not reported'
+        $brewDir = Join-Path $tempRoot 'brew bin'
+        New-Item -ItemType Directory $brewDir | Out-Null
+        Set-Content (Join-Path $brewDir 'brew') ''
+        Initialize-Homebrew -brewDirectories $brewDir
+        Assert ($env:PATH.StartsWith($brewDir + [IO.Path]::PathSeparator)) 'Homebrew was not put first on the PATH'
+        $env:PATH = $originalPath
+    }
     $destination = Join-Path $tempRoot 'profile-directory/profile.ps1'
     ConfigurePowershell -psProfilePath $destination
     Assert ((Get-Content $destination -Raw) -eq (Get-Content (Join-Path $repo 'powershell/profile.ps1') -Raw)) 'Setup did not install the repository bootstrap'
@@ -380,11 +506,16 @@ config.mouse_bindings = {
     $script:SetupEvents = [Collections.Generic.List[string]]::new()
     $global:machinesetupconfig = @{ MachineSetupAppsFolder = $tempRoot }
     function EnsureFolderExists { param($path) }
-    foreach ($name in @('Install-WingetApps', 'Install-NpmGlobalPackages', 'Install-Prompt', 'ConfigureGit', 'EnsureBaseReposCloned', 'ConfigurePowershell', 'ConfigureConsole', 'LoadModules', 'ConfigureWindows')) {
+    foreach ($name in @('Install-WingetApps', 'Install-NpmGlobalPackages', 'Install-Prompt', 'ConfigureGit', 'EnsureBaseReposCloned', 'ConfigurePowershell', 'ConfigureConsole', 'LoadModules', 'ConfigureWindows', 'Install-BrewApps', 'ConfigureGitForMac', 'ConfigureMacConsole', 'ConfigureMac')) {
         Set-Item -Path "Function:$name" -Value ([scriptblock]::Create("[void]`$script:SetupEvents.Add('$name')"))
     }
+    $global:setupOnMac = $false
     ConfigureMachine
     Assert (($script:SetupEvents -join ',') -eq 'Install-WingetApps,Install-NpmGlobalPackages,Install-Prompt,ConfigureGit,EnsureBaseReposCloned,ConfigurePowershell,ConfigureConsole,LoadModules,ConfigureWindows') 'Setup orchestration changed or skipped tasks'
+    $script:SetupEvents.Clear()
+    $global:setupOnMac = $true
+    ConfigureMachine
+    Assert (($script:SetupEvents -join ',') -eq 'Install-BrewApps,Install-NpmGlobalPackages,Install-Prompt,EnsureBaseReposCloned,ConfigureGitForMac,ConfigurePowershell,ConfigureMacConsole,LoadModules,ConfigureMac') 'macOS setup orchestration changed, or ran a Windows task'
     Write-Host 'PASS: parsing, import purity, repeatability, paths, aliases, module discovery, failure isolation, themes, native scripts, and setup compatibility.'
 }
 finally {

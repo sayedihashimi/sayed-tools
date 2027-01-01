@@ -38,6 +38,15 @@ function Initialize-SayedReadLine(){
     Set-PSReadLineKeyHandler -Chord 'Ctrl+z' -Function Undo
     Set-PSReadLineKeyHandler -Chord 'Ctrl+y' -Function Redo
 
+    if ($IsMacOS) {
+        # Ctrl+arrows switch desktops on macOS, so Option+arrows move by word. iTerm2's
+        # Natural Text Editing preset sends Alt+B/F for those, and Ctrl+A/E for Cmd+arrows.
+        foreach ($key in 'Alt+LeftArrow', 'Alt+b') { Set-PSReadLineKeyHandler -Chord $key -Function BackwardWord }
+        foreach ($key in 'Alt+RightArrow', 'Alt+f') { Set-PSReadLineKeyHandler -Chord $key -Function ForwardWord }
+        Set-PSReadLineKeyHandler -Chord 'Ctrl+a' -Function BeginningOfLine
+        Set-PSReadLineKeyHandler -Chord 'Ctrl+e' -Function EndOfLine
+    }
+
     # Custom functions for PSReadLine
     Set-PSReadLineOption -AddToHistoryHandler {
         param($line)

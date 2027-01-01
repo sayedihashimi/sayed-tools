@@ -71,6 +71,8 @@ function Set-CliGitDiffTool(){
         & git config --global merge.tool $tool
     }
 }
+# vsdiffmerge is part of Visual Studio, which is Windows only.
+if(-not $isLinuxOrMac){
 function Set-VSGitDiffTool(){
         [cmdletbinding()]
     param(
@@ -81,11 +83,12 @@ function Set-VSGitDiffTool(){
         & git config --global merge.tool $tool
     }
 }
+}
 
 function Reset-Templates{
     [cmdletbinding()]
     param(
-        [string]$templateEngineUserDir = (join-path -Path $env:USERPROFILE -ChildPath .templateengine)
+        [string]$templateEngineUserDir = (join-path -Path $HOME -ChildPath .templateengine)
     )
     process{
         'resetting dotnet new templates. folder: "{0}"' -f $templateEngineUserDir | Write-host
@@ -295,7 +298,7 @@ function GetLocalFileFor{
         [string]$filename,
 
         [Parameter(Position=2)]
-        [string]$downloadRootDir = (Join-Path $env:LOCALAPPDATA -ChildPath 'sayed-tools' 'downloads')
+        [string]$downloadRootDir = (Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) -ChildPath 'sayed-tools' 'downloads')
     )
     process{
         $expectedPath = (Join-Path $downloadRootDir $filename)
@@ -328,6 +331,8 @@ function EnsureFolderExists{
         }
     }
 }
+# These use 7z.exe, so Windows only.
+if(-not $isLinuxOrMac){
 function ExtractRemoteZip{
     [cmdletbinding()]
     param(
@@ -385,7 +390,7 @@ function ExtractLocalZip{
         $expectedFolderpath
     }
 }
-
+}
 
 ######################################
 # Windows specific below
@@ -590,6 +595,8 @@ function Ensure-DirectoryExists{
         }
     }
 }
+# AlphaFS wraps the Windows file API.
+if(-not $isLinuxOrMac){
 function Load-AlphaFS(){
     [cmdletbinding()]
     param(
@@ -607,6 +614,8 @@ function Load-AlphaFS(){
         'alphafs.dll loaded' | Write-Verbose
     }
 }
+}
+
 function Init-VSGitRepo{
     [cmdletbinding()]
     param()
@@ -777,7 +786,7 @@ function Sayed-ConfigureGit{
         & git config --global color.diff.old "red normal bold"
         & git config --global color.diff.new "green normal bold"
 
-        & git config --global core.autocrlf "true"
+        & git config --global core.autocrlf $(if(isLinuxOrMac){ "input" } else { "true" })
 
         & git config --global push.default "matching"
 
@@ -837,6 +846,8 @@ function Remove-Subfolders{
     }
 }
 
+# Uses Windows paths.
+if(-not $isLinuxOrMac){
 function Reset-WebProvisionTool{
     [cmdletbinding()]
     param(
@@ -855,6 +866,7 @@ function Reset-WebProvisionTool{
         dotnet tool install -g --add-source .\tools\app-provisioning-tool\app-provisioning-tool\nupkg\ ms-identity-app
         Pop-Location
     }
+}
 }
 
 # pihole related functions
@@ -973,6 +985,8 @@ function Add-PiholeWhiteWild{
     }
 }
 
+# Reads a Windows network path.
+if(-not $isLinuxOrMac){
 function Check-MinecraftBackups {
     param (
         [string]$Path = "\\sihdepot01\machine-backups\sih-gem12\minecraft"
@@ -995,7 +1009,10 @@ function Check-MinecraftBackups {
         throw "Error: The latest Minecraft backup is over 3 days old. Check sih-gem12 to ensure backup resumes. (Last modified: $latestMod). Path: '$Path'"
     }
 }
+}
 
+# Uses WMI, so Windows only.
+if(-not $isLinuxOrMac){
 function Fix-VSCodeInstaller{
     # from: https://github.com/microsoft/vscode/issues/196344#issuecomment-2343135793
     do {
@@ -1008,6 +1025,7 @@ function Fix-VSCodeInstaller{
                 ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
         }
     } while ( $null -ne $installerPIDs )
+}
 }
 
 function Get-MinecraftServerJarUrl {

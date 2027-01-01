@@ -51,13 +51,14 @@ function Initialize-SayedProfile {
         if ($moduleRoot.TrimEnd('\', '/') -notin @($entries | ForEach-Object { $_.TrimEnd('\', '/') })) {
             $env:PSModulePath = (@($entries) + $moduleRoot) -join [IO.Path]::PathSeparator
         }
+        if ($IsMacOS) { Add-SayedMacPaths }
         foreach ($path in (@(Join-Path $script:Settings.CodeHome '../tools') + $script:Settings.ExtraPaths)) {
             if (Test-Path -LiteralPath $path -PathType Container) { Add-Path -pathToAdd $path }
         }
     }
     if ($script:Settings.EnableCustomModules) { Import-SayedCustomModules }
     Invoke-SayedProfileStep 'Aliases' { Initialize-SayedToolAliases }
-    if ($script:Settings.EnableWezTermConfig) {
+    if ($script:Settings.EnableWezTermConfig -and -not $IsMacOS) {
         Invoke-SayedProfileStep 'WezTermConfig' {
             $path = $script:Settings.WezTermConfigPath
             if (-not $path) { $path = Join-Path (Split-Path (Split-Path $script:ModuleRoot)) 'dotfiles/wezterm.lua' }

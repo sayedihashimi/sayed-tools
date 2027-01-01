@@ -1,0 +1,15 @@
+{
+  "Profiles": [
+    {
+      "Name": "sayed-tools",
+      "Guid": "sayed-tools-pwsh",
+      "Custom Command": "Yes",
+      "Command": "/opt/homebrew/bin/pwsh -Login -NoLogo",
+      "Custom Directory": "Recycle",
+      "Normal Font": "MesloLGMNF-Regular 13",
+      "Scrollback Lines": 20000,
+      "Unlimited Scrollback": false,
+      "Option Key Sends": 2
+    }
+  ]
+}
